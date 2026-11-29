@@ -1,9 +1,28 @@
-FROM ghcr.io/linkerd/dev:v52
+FROM ghcr.io/linkerd/dev:v55
 
 RUN whoami
-RUN sudo apt upgrade
+RUN sudo apt-get update && sudo apt-get upgrade -y
+
+# Upgrade Helm to Helm4.
+ARG HELM_VERSION=v4.3.2
+
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    cd /tmp; \
+    curl -fsSL -O "https://get.helm.sh/helm-${HELM_VERSION}-linux-${arch}.tar.gz"; \
+    curl -fsSL -O "https://get.helm.sh/helm-${HELM_VERSION}-linux-${arch}.tar.gz.sha256sum"; \
+    sha256sum -c "helm-${HELM_VERSION}-linux-${arch}.tar.gz.sha256sum"; \
+    tar -xzf "helm-${HELM_VERSION}-linux-${arch}.tar.gz"; \
+    sudo install -m 0755 "linux-${arch}/helm" /usr/local/bin/helm; \
+    rm -rf "helm-${HELM_VERSION}-linux-${arch}.tar.gz" "helm-${HELM_VERSION}-linux-${arch}.tar.gz.sha256sum" "linux-${arch}"; \
+    helm version
+RUN rustup update && \
+    rustup toolchain install stable && \
+    rustup default stable
 
 USER code
+
+# Install Claude CLI to $HOME/bin
 RUN curl -fsSL https://claude.ai/install.sh | bash
 
 WORKDIR /home/code
