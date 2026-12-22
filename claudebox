@@ -4,7 +4,6 @@ SELF=$(basename "$0")
 WORKDIR="$(pwd)"
 AGENT=""
 SHELL_REQUESTED=0
-TZ_ENV=""
 WORKDIR_GIVEN=0
 
 # One image per agent, plus a bare toolbox image for shells. The registry
@@ -15,15 +14,12 @@ REGISTRY="${CLAUDEBOX_REGISTRY:-ghcr.io/kflynn/claudebox}"
 # Honor TZ if the host sets it; otherwise derive the local zone from
 # /etc/localtime, which symlinks into a zoneinfo tree (macOS and most Linux).
 # Fall back to date's zone abbreviation if there is no /etc/localtime.
-if [ -n "${TZ:-}" ]; then
-    TZ_ENV="-e TZ=$TZ"
-else
+# Like every other variable, the zone crosses into the box by name.
+if [ -z "${TZ:-}" ]; then
     TZ="$(readlink /etc/localtime 2>/dev/null | sed -n 's/.*zoneinfo\///p')"
     [ -n "$TZ" ] || TZ="$(date +%Z 2>/dev/null)"
-    if [ -n "$TZ" ]; then
-        TZ_ENV="-e TZ=$TZ"
-    fi
 fi
+[ -n "${TZ:-}" ] && export TZ
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -138,6 +134,52 @@ for env_file in "${ENV_FILES[@]}"; do
     echo "  $env_file"
 done
 
+# Environment variables never appear on the command line, whatever the
+# runtime: the files are read here, the values are pulled into this
+# script's environment, and each name is handed to the container exactly
+# like a secret-env name -- a bare -e NAME for docker and container
+# (inherited from the client's environment), --secret-env NAME=NAME for
+# smolvm (resolved at machine launch). Since exporting here is what
+# carries the values, names the script itself uses are refused.
+
+# Variables this script (or the shell running it) still needs after the
+# environment files are read; an environment file may not set them.
+RESERVED_VARS="SELF WORKDIR WORKDIR_GIVEN STARTCMD AGENT SHELL_REQUESTED REGISTRY CONFIG_TAG VARIANT IMAGE CONTAINERCMD EXTRA_MOUNTS ENV_FILES ENV_VARS SECRET_ENV PASS_ENV RUN_ARGS PATH IFS HOME name value line opt arg cmd i env_file"
+
+ENV_VARS=()
+
+build_environment () {
+    local line name value
+    while read -r line || [ -n "$line" ]; do
+        case "$line" in
+            ''|'#'*) continue ;;
+            *=*) ;;
+            *) echo "$SELF: $1: malformed line: $line" >&2; continue ;;
+        esac
+        name="${line%%=*}"
+        value="${line#*=}"
+        if ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "$SELF: $1: malformed line: $line" >&2
+            continue
+        fi
+        case " $RESERVED_VARS " in
+            *" $name "*)
+                echo "$SELF: $1: $name is used by $SELF itself; skipping" >&2
+                continue
+                ;;
+        esac
+        export "$name=$value"
+        case " ${ENV_VARS[*]} " in
+            *" $name "*) ;;
+            *) ENV_VARS+=("$name") ;;
+        esac
+    done < "$1"
+}
+
+for env_file in "${ENV_FILES[@]}"; do
+    build_environment "$env_file"
+done
+
 # Secret environment: names of host variables to hand into the box
 # without writing their values into a file. smolvm resolves each name
 # from the host environment at machine launch (--secret-env NAME=NAME);
@@ -181,6 +223,19 @@ for name in "${SECRET_ENV[@]}"; do
     echo "  $name"
 done
 
+# Everything crosses by name, so no value is ever on the command line.
+# STARTCMD joins here (the environment files may not set it), and TZ only
+# when a zone is known.
+export STARTCMD
+PASS_ENV=(STARTCMD)
+[ -n "${TZ:-}" ] && PASS_ENV+=(TZ)
+for name in "${ENV_VARS[@]}" "${SECRET_ENV[@]}"; do
+    case " ${PASS_ENV[*]} " in
+        *" $name "*) ;;
+        *) PASS_ENV+=("$name") ;;
+    esac
+done
+
 IMAGE="${CLAUDEBOX_IMAGE:-$REGISTRY/$VARIANT}"
 
 # Runtime: prefer smolvm (a real VM, the strongest sandbox), then Apple's
@@ -205,29 +260,18 @@ RUN_ARGS=(
     -v "$WORKDIR:/work"
     -v "$HOME/.claudebox/scripts:/home/code/.claudebox/scripts"
     "${EXTRA_MOUNTS[@]}"
-    -e "STARTCMD=$STARTCMD"
 )
 
 case "${CONTAINERCMD%% *}" in
     smolvm|*/smolvm)
         # smolvm machine run boots a one-off VM (removed on exit, so no
-        # --rm) and needs --net for network access. It has no --env-file,
-        # so the environment files are inlined here as -e NAME=VALUE, and
-        # --secret-env NAME=NAME passes a host variable in by name. The
-        # image is CLAUDEBOX_IMAGE or the usual registry default;
-        # smolvm's --image also accepts a local archive or unpacked rootfs.
+        # --rm) and needs --net for network access. Every variable
+        # crosses by name, --secret-env NAME=NAME, resolved from this
+        # script's environment at machine launch. The image is
+        # CLAUDEBOX_IMAGE or the usual registry default; smolvm's --image
+        # also accepts a local archive or unpacked rootfs.
         RUN_ARGS+=(--net --net-backend virtio-net)
-        for env_file in "${ENV_FILES[@]}"; do
-            while read -r line || [ -n "$line" ]; do
-                case "$line" in
-                    ''|'#'*) ;;
-                    *=*) RUN_ARGS+=(-e "$line") ;;
-                    *) echo "$SELF: $env_file: malformed line: $line" >&2 ;;
-                esac
-            done < "$env_file"
-        done
-        [ -n "$TZ_ENV" ] && RUN_ARGS+=($TZ_ENV)
-        for name in "${SECRET_ENV[@]}"; do
+        for name in "${PASS_ENV[@]}"; do
             RUN_ARGS+=(--secret-env "$name=$name")
         done
         RUN_ARGS+=(--image "$IMAGE")
@@ -236,11 +280,7 @@ case "${CONTAINERCMD%% *}" in
         ;;
     *)
         RUN_ARGS+=(--rm)
-        for env_file in "${ENV_FILES[@]}"; do
-            RUN_ARGS+=(--env-file "$env_file")
-        done
-        [ -n "$TZ_ENV" ] && RUN_ARGS+=($TZ_ENV)
-        for name in "${SECRET_ENV[@]}"; do
+        for name in "${PASS_ENV[@]}"; do
             RUN_ARGS+=(-e "$name")
         done
         RUN_ARGS+=("$IMAGE")

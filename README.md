@@ -86,13 +86,12 @@ MY_REAL_NAME=Flynn
 
 Each of these will be added to the environment of the running
 `claudebox`, so they'll be available to anything in the container.
-
-If present, `$HOME/.claudebox/environment-<agent>` will be read as well
-(e.g. `$HOME/.claudebox/environment-opencode` if you're using OpenCode).
-
-- Under `smolvm`, **`claudebox` includes the values on the command line.**
-- Under `docker` or `container`, `claudebox` uses `--env-file` to avoid
-    revealing the values on the command line.
+The script reads the files itself, pulls the values into its own
+environment, and hands each variable into the box by name, exactly as it
+does for the secret-env files below -- so no value ever appears on the
+`docker`, `container`, or `smolvm` command line, under any runtime.
+(Variables the script itself uses, like `WORKDIR` and `PATH`, are
+refused with a warning.)
 
 ### Secret Environment
 
