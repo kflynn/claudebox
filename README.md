@@ -79,7 +79,7 @@ Claudebox.
 `$HOME/.claudebox/environment`, if present, must have lines of the form
 `NAME=VALUE`:
 
-```
+```text
 MY_AUTHORIZATION_TOKEN=my-auth-token-value
 MY_REAL_NAME=Flynn
 ```
