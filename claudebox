@@ -79,7 +79,7 @@ build_mounts () {
         else
             EXTRA_MOUNTS+=("-v" "$opt")
         fi
-    done < "$HOME/.claudebox/mounts"
+    done < "$1"
 }
 
 # Each line is an option followed by its argument, e.g. "-v /src:/dst".
@@ -87,11 +87,11 @@ build_mounts () {
 # the first word, so it may contain spaces.
 
 if [ -r "$HOME/.claudebox/mounts-$STARTCMD" ]; then
-    build_mounts < "$HOME/.claudebox/mounts-$STARTCMD"
+    build_mounts "$HOME/.claudebox/mounts-$STARTCMD"
 fi
 
 if [ -r "$HOME/.claudebox/mounts" ]; then
-    build_mounts < "$HOME/.claudebox/mounts"
+    build_mounts "$HOME/.claudebox/mounts"
 fi
 
 echo "Extra mounts:"
@@ -99,19 +99,62 @@ for ((i=0; i<${#EXTRA_MOUNTS[@]}; i+=2)); do
     echo "  ${EXTRA_MOUNTS[i]} ${EXTRA_MOUNTS[i+1]}"
 done
 
-ENV_FILE=()
+ENV_FILES=()
 
 if [ -r "$HOME/.claudebox/environment-$STARTCMD" ]; then
-    ENV_FILE+=(--env-file "$HOME/.claudebox/environment-$STARTCMD")
+    ENV_FILES+=("$HOME/.claudebox/environment-$STARTCMD")
 fi
 
 if [ -r "$HOME/.claudebox/environment" ]; then
-    ENV_FILE+=(--env-file "$HOME/.claudebox/environment")
+    ENV_FILES+=("$HOME/.claudebox/environment")
 fi
 
 echo "Environment files:"
-for env_file in "${ENV_FILE[@]}"; do
+for env_file in "${ENV_FILES[@]}"; do
     echo "  $env_file"
+done
+
+# Secret environment: names of host variables to hand into the box
+# without writing their values into a file. smolvm resolves each name
+# from the host environment at machine launch (--secret-env NAME=NAME);
+# docker and container both also accept a bare -e NAME, which inherits
+# from the client's environment. Either way the value never appears on
+# the command line. A name that isn't set is skipped with a warning:
+# smolvm refuses to start a machine over an unset one.
+
+SECRET_ENV=()
+
+build_secret_env () {
+    while read -r name || [ -n "$name" ]; do
+        case "$name" in
+            ''|'#'*) continue ;;
+        esac
+        if ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "$SELF: $1: not a variable name: $name" >&2
+            continue
+        fi
+        if [ -z "${!name+set}" ]; then
+            echo "$SELF: $1: $name is not set; skipping" >&2
+            continue
+        fi
+        case " ${SECRET_ENV[*]} " in
+            *" $name "*) ;;  # already listed
+            *) SECRET_ENV+=("$name") ;;
+        esac
+    done < "$1"
+}
+
+if [ -r "$HOME/.claudebox/secret-env-$STARTCMD" ]; then
+    build_secret_env "$HOME/.claudebox/secret-env-$STARTCMD"
+fi
+
+if [ -r "$HOME/.claudebox/secret-env" ]; then
+    build_secret_env "$HOME/.claudebox/secret-env"
+fi
+
+echo "Secret environment:"
+for name in "${SECRET_ENV[@]}"; do
+    echo "  $name"
 done
 
 case "$STARTCMD" in
@@ -120,20 +163,68 @@ case "$STARTCMD" in
 esac
 IMAGE="${CLAUDEBOX_IMAGE:-$REGISTRY/$VARIANT}"
 
+# Runtime: prefer smolvm (a real VM, the strongest sandbox), then Apple's
+# container, then docker. CONTAINERCMD overrides, and may be a path or a
+# multi-word command (the expansions below are unquoted).
 if [ -z "$CONTAINERCMD" ]; then
-    if command -v container >/dev/null 2>&1; then
-	    CONTAINERCMD=container
-    else
-	    CONTAINERCMD=docker
+    for cmd in smolvm container docker; do
+        if command -v "$cmd" >/dev/null 2>&1; then
+            CONTAINERCMD="$cmd"
+            break
+        fi
+    done
+    if [ -z "$CONTAINERCMD" ]; then
+        echo "$SELF: no smolvm, container, or docker found on \$PATH" >&2
+        exit 1
     fi
 fi
 
-set -x
-$CONTAINERCMD run -it --rm \
-    -v "$WORKDIR:/work" \
-    -v $HOME/.claudebox/scripts:/home/code/.claudebox/scripts \
-    "${EXTRA_MOUNTS[@]}" \
-    -e STARTCMD=$STARTCMD \
-    "${ENV_FILE[@]}" \
-    $TZ_ENV \
-    $IMAGE
+# Everything but the runtime-specific flags.
+RUN_ARGS=(
+    -it
+    -v "$WORKDIR:/work"
+    -v "$HOME/.claudebox/scripts:/home/code/.claudebox/scripts"
+    "${EXTRA_MOUNTS[@]}"
+    -e "STARTCMD=$STARTCMD"
+)
+
+case "${CONTAINERCMD%% *}" in
+    smolvm|*/smolvm)
+        # smolvm machine run boots a one-off VM (removed on exit, so no
+        # --rm) and needs --net for network access. It has no --env-file,
+        # so the environment files are inlined here as -e NAME=VALUE, and
+        # --secret-env NAME=NAME passes a host variable in by name. The
+        # image is CLAUDEBOX_IMAGE or the usual registry default;
+        # smolvm's --image also accepts a local archive or unpacked rootfs.
+        RUN_ARGS+=(--net --net-backend virtio-net)
+        for env_file in "${ENV_FILES[@]}"; do
+            while read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    ''|'#'*) ;;
+                    *=*) RUN_ARGS+=(-e "$line") ;;
+                    *) echo "$SELF: $env_file: malformed line: $line" >&2 ;;
+                esac
+            done < "$env_file"
+        done
+        [ -n "$TZ_ENV" ] && RUN_ARGS+=($TZ_ENV)
+        for name in "${SECRET_ENV[@]}"; do
+            RUN_ARGS+=(--secret-env "$name=$name")
+        done
+        RUN_ARGS+=(--image "$IMAGE")
+        set -x
+        $CONTAINERCMD machine run "${RUN_ARGS[@]}"
+        ;;
+    *)
+        RUN_ARGS+=(--rm)
+        for env_file in "${ENV_FILES[@]}"; do
+            RUN_ARGS+=(--env-file "$env_file")
+        done
+        [ -n "$TZ_ENV" ] && RUN_ARGS+=($TZ_ENV)
+        for name in "${SECRET_ENV[@]}"; do
+            RUN_ARGS+=(-e "$name")
+        done
+        RUN_ARGS+=("$IMAGE")
+        set -x
+        $CONTAINERCMD run "${RUN_ARGS[@]}"
+        ;;
+esac

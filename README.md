@@ -41,8 +41,11 @@ source directory appears as `/work`.
 ## Installation
 
 Copy this repo's `claudebox` script to somewhere on your `$PATH` and make
-sure it's executable. (You'll also need `docker` or `container` on the
-host; the script uses whichever it finds.)
+sure it's executable. You'll also need at least one of `smolvm`,
+`container`, or `docker` in your PATH: `claudebox` looks for them in that
+order (based on how well each isolates itself from your host), and uses
+the first one it finds. (You can force this by setting `CONTAINERCMD` in
+your environment.)
 
 ## Usage
 
@@ -58,6 +61,10 @@ Run `claudebox --help` to see the usage statement, but:
 - Set `CLAUDEBOX_REGISTRY` or `CLAUDEBOX_IMAGE` to run a different set of
   images (e.g. to use locally-built images, you can set
   `CLAUDEBOX_REGISTRY=claudebox`).
+  - Under `smolvm`, you can also use local tarballs containing images.
+    The simplest way to use `smolvm` with locally-built images is to use
+    `docker save`, then set `CLAUDEBOX_IMAGE` to the full path to the
+    saved file.
 
 ## Other Setup
 
@@ -79,6 +86,27 @@ Each of these will be added to the environment of the running
 
 If present, `$HOME/.claudebox/environment-<agent>` will be read as well
 (e.g. `$HOME/.claudebox/environment-opencode` if you're using OpenCode).
+
+- Under `smolvm`, **`claudebox` includes the values on the command line.**
+- Under `docker` or `container`, `claudebox` uses `--env-file` to avoid
+    revealing the values on the command line.
+
+### Secret Environment
+
+`$HOME/.claudebox/secret-env`, if present, must contain nothing but
+environment variable names, one per line:
+
+```text
+PUSHOVER_TOKEN
+PUSHOVER_USER
+```
+
+These variables are handed into the container by inheriting them from the
+local environment, so their values never appear on the command line for
+any container engine.
+
+If present, `$HOME/.claudebox/secret-env-<agent>` will be read as well
+(e.g. `$HOME/.claudebox/secret-env-pi` if you're using Pi).
 
 ### Additional Mountpoints
 
