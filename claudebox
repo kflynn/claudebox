@@ -2,7 +2,8 @@
 
 SELF=$(basename "$0")
 WORKDIR="$(pwd)"
-STARTCMD="claude"
+AGENT=""
+SHELL_REQUESTED=0
 TZ_ENV=""
 WORKDIR_GIVEN=0
 
@@ -27,26 +28,30 @@ fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --bash|--shell)
-            STARTCMD="bash"
+            SHELL_REQUESTED=1
             ;;
         --claude)
-            STARTCMD="claude"
+            AGENT="claude"
             ;;
         --opencode)
-            STARTCMD="opencode"
+            AGENT="opencode"
             ;;
         --copilot)
-            STARTCMD="copilot"
+            AGENT="copilot"
             ;;
         --pi)
-            STARTCMD="pi"
+            AGENT="pi"
             ;;
         --help|-h)
             echo "Usage: $SELF [ENTRYPOINT] [WORKDIR]"
             echo ""
-            echo "Available ENTRYPOINT options:"
+            echo "ENTRYPOINT options:"
             echo "  --claude, --opencode, --copilot, --pi: run a coding agent"
             echo "  --bash, --shell: start an interactive shell"
+            echo ""
+            echo "An agent option also picks that agent's image; combining one with"
+            echo "--bash or --shell starts a shell in that image instead of the bare"
+            echo "toolbox image, e.g. $SELF --pi --bash."
             exit 0
             ;;
         -*)
@@ -67,6 +72,25 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# The agent options pick the image; --bash/--shell pick the entrypoint.
+# Each defaults to the other: an agent's image runs that agent, and a
+# bare shell runs in the toolbox image. Together, e.g. "claudebox --pi
+# --bash", they give an agent's image with a shell in it. The per-agent
+# config files below (mounts-<agent> etc.) follow the image.
+if [ "$SHELL_REQUESTED" -eq 1 ]; then
+    STARTCMD="bash"
+else
+    STARTCMD="${AGENT:-claude}"
+fi
+if [ -n "$AGENT" ]; then
+    VARIANT="$AGENT"
+elif [ "$STARTCMD" = bash ]; then
+    VARIANT="base"
+else
+    VARIANT="$STARTCMD"
+fi
+CONFIG_TAG="${AGENT:-$STARTCMD}"
+
 EXTRA_MOUNTS=()
 
 build_mounts () {
@@ -86,8 +110,8 @@ build_mounts () {
 # The "-v" is optional for mount lines. The argument is everything after
 # the first word, so it may contain spaces.
 
-if [ -r "$HOME/.claudebox/mounts-$STARTCMD" ]; then
-    build_mounts "$HOME/.claudebox/mounts-$STARTCMD"
+if [ -r "$HOME/.claudebox/mounts-$CONFIG_TAG" ]; then
+    build_mounts "$HOME/.claudebox/mounts-$CONFIG_TAG"
 fi
 
 if [ -r "$HOME/.claudebox/mounts" ]; then
@@ -101,8 +125,8 @@ done
 
 ENV_FILES=()
 
-if [ -r "$HOME/.claudebox/environment-$STARTCMD" ]; then
-    ENV_FILES+=("$HOME/.claudebox/environment-$STARTCMD")
+if [ -r "$HOME/.claudebox/environment-$CONFIG_TAG" ]; then
+    ENV_FILES+=("$HOME/.claudebox/environment-$CONFIG_TAG")
 fi
 
 if [ -r "$HOME/.claudebox/environment" ]; then
@@ -144,8 +168,8 @@ build_secret_env () {
     done < "$1"
 }
 
-if [ -r "$HOME/.claudebox/secret-env-$STARTCMD" ]; then
-    build_secret_env "$HOME/.claudebox/secret-env-$STARTCMD"
+if [ -r "$HOME/.claudebox/secret-env-$CONFIG_TAG" ]; then
+    build_secret_env "$HOME/.claudebox/secret-env-$CONFIG_TAG"
 fi
 
 if [ -r "$HOME/.claudebox/secret-env" ]; then
@@ -157,10 +181,6 @@ for name in "${SECRET_ENV[@]}"; do
     echo "  $name"
 done
 
-case "$STARTCMD" in
-    bash) VARIANT=base ;;   # --bash/--shell run the bare toolbox image
-    *) VARIANT="$STARTCMD" ;;
-esac
 IMAGE="${CLAUDEBOX_IMAGE:-$REGISTRY/$VARIANT}"
 
 # Runtime: prefer smolvm (a real VM, the strongest sandbox), then Apple's

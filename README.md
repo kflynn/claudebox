@@ -57,7 +57,10 @@ Run `claudebox --help` to see the usage statement, but:
 - `claudebox --copilot`, `--opencode`, or `--pi` runs one of the other
   agents instead (each from its own image variant)
 - `claudebox --shell` (or `--bash`) drops you into a shell rather than
-  into Claude Code.
+  into Claude Code
+  - You can combine this with an agent flag; e.g. `claudebox --pi --bash`
+    will launch a shell in the Pi image (so Pi will be installed already)
+    rather than using the base toolbox image.
 - Set `CLAUDEBOX_REGISTRY` or `CLAUDEBOX_IMAGE` to run a different set of
   images (e.g. to use locally-built images, you can set
   `CLAUDEBOX_REGISTRY=claudebox`).
@@ -121,7 +124,7 @@ Docker volume mounts:
 These will be passed through when starting the `claudebox` container
 (the leading `-v` is optional). As with environment files, an
 agent-specific `$HOME/.claudebox/mounts-<agent>` file is read when that
-agent is running. Note that, at present, shell-variable interpolation is
+agent's image is in use. Note that, at present, shell-variable interpolation is
 _not_ supported.
 
 ### Additional Scripts
