@@ -21,17 +21,62 @@ release:
 snapshot:
   version_template: "snapshot"
 
+# One image per coding agent, all built from the shared `base` stage of
+# ./Dockerfile via buildx --target, so the toolbox layers are built and
+# pushed once and each variant only adds its own agent on top.
+#
+# The shared settings are anchored on the first entry and aliased by the
+# rest: goreleaser's config parser is strict about unknown fields (no
+# x- extension keys), but plain YAML anchors and aliases are fine.
 dockers_v2:
-  - images:
-      - "{{ .Env.REGISTRY }}"
-    tags:
+  - id: base
+    images:
+      - "{{ .Env.REGISTRY }}/base"
+    flags: ["--target=base"]
+    # BUILD_ARCH (e.g. "amd64,arm64") selects which platforms to build.
+    tags: &variant_tags
       - "{{ .Version }}"
       - "{{ if not .IsSnapshot }}latest{{ end }}"
-    # BUILD_ARCH (e.g. "amd64,arm64") selects which platforms to build.
-    platforms:
+    platforms: &variant_platforms
       - '{{ if contains .Env.BUILD_ARCH "amd64" }}linux/amd64{{ end }}'
       - '{{ if contains .Env.BUILD_ARCH "arm64" }}linux/arm64{{ end }}'
-    extra_files:
+    extra_files: &variant_extra_files
       - sandbox-scripts
       - build-scripts
+    sbom: false
+
+  - id: claude
+    images:
+      - "{{ .Env.REGISTRY }}/claude"
+    flags: ["--target=claude"]
+    tags: *variant_tags
+    platforms: *variant_platforms
+    extra_files: *variant_extra_files
+    sbom: false
+
+  - id: copilot
+    images:
+      - "{{ .Env.REGISTRY }}/copilot"
+    flags: ["--target=copilot"]
+    tags: *variant_tags
+    platforms: *variant_platforms
+    extra_files: *variant_extra_files
+    sbom: false
+
+  - id: opencode
+    images:
+      - "{{ .Env.REGISTRY }}/opencode"
+    flags: ["--target=opencode"]
+    tags: *variant_tags
+    platforms: *variant_platforms
+    extra_files: *variant_extra_files
+    sbom: false
+
+  - id: pi
+    images:
+      - "{{ .Env.REGISTRY }}/pi"
+    flags: ["--target=pi"]
+    tags: *variant_tags
+    platforms: *variant_platforms
+    extra_files: *variant_extra_files
     sbom: false

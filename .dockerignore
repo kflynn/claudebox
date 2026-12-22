@@ -1,0 +1,8 @@
+# The image only COPYs from these two directories (goreleaser builds use
+# their own minimal temp context; this keeps manual `docker build .` fast
+# and keeps big untracked files like ffs.tar out of the context).
+*
+!build-scripts
+!build-scripts/**
+!sandbox-scripts
+!sandbox-scripts/**
