@@ -2,8 +2,8 @@
 
 SELF=$(basename "$0")
 WORKDIR="$(pwd)"
-STARTCMD="claude"
-TZ_ENV=""
+AGENT=""
+SHELL_REQUESTED=0
 WORKDIR_GIVEN=0
 
 # One image per agent, plus a bare toolbox image for shells. The registry
@@ -14,39 +14,40 @@ REGISTRY="${CLAUDEBOX_REGISTRY:-ghcr.io/kflynn/claudebox}"
 # Honor TZ if the host sets it; otherwise derive the local zone from
 # /etc/localtime, which symlinks into a zoneinfo tree (macOS and most Linux).
 # Fall back to date's zone abbreviation if there is no /etc/localtime.
-if [ -n "${TZ:-}" ]; then
-    TZ_ENV="-e TZ=$TZ"
-else
+# Like every other variable, the zone crosses into the box by name.
+if [ -z "${TZ:-}" ]; then
     TZ="$(readlink /etc/localtime 2>/dev/null | sed -n 's/.*zoneinfo\///p')"
     [ -n "$TZ" ] || TZ="$(date +%Z 2>/dev/null)"
-    if [ -n "$TZ" ]; then
-        TZ_ENV="-e TZ=$TZ"
-    fi
 fi
+[ -n "${TZ:-}" ] && export TZ
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --bash|--shell)
-            STARTCMD="bash"
+            SHELL_REQUESTED=1
             ;;
         --claude)
-            STARTCMD="claude"
+            AGENT="claude"
             ;;
         --opencode)
-            STARTCMD="opencode"
+            AGENT="opencode"
             ;;
         --copilot)
-            STARTCMD="copilot"
+            AGENT="copilot"
             ;;
         --pi)
-            STARTCMD="pi"
+            AGENT="pi"
             ;;
         --help|-h)
             echo "Usage: $SELF [ENTRYPOINT] [WORKDIR]"
             echo ""
-            echo "Available ENTRYPOINT options:"
+            echo "ENTRYPOINT options:"
             echo "  --claude, --opencode, --copilot, --pi: run a coding agent"
             echo "  --bash, --shell: start an interactive shell"
+            echo ""
+            echo "An agent option also picks that agent's image; combining one with"
+            echo "--bash or --shell starts a shell in that image instead of the bare"
+            echo "toolbox image, e.g. $SELF --pi --bash."
             exit 0
             ;;
         -*)
@@ -67,6 +68,25 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# The agent options pick the image; --bash/--shell pick the entrypoint.
+# Each defaults to the other: an agent's image runs that agent, and a
+# bare shell runs in the toolbox image. Together, e.g. "claudebox --pi
+# --bash", they give an agent's image with a shell in it. The per-agent
+# config files below (mounts-<agent> etc.) follow the image.
+if [ "$SHELL_REQUESTED" -eq 1 ]; then
+    STARTCMD="bash"
+else
+    STARTCMD="${AGENT:-claude}"
+fi
+if [ -n "$AGENT" ]; then
+    VARIANT="$AGENT"
+elif [ "$STARTCMD" = bash ]; then
+    VARIANT="base"
+else
+    VARIANT="$STARTCMD"
+fi
+CONFIG_TAG="${AGENT:-$STARTCMD}"
+
 EXTRA_MOUNTS=()
 
 build_mounts () {
@@ -79,19 +99,19 @@ build_mounts () {
         else
             EXTRA_MOUNTS+=("-v" "$opt")
         fi
-    done < "$HOME/.claudebox/mounts"
+    done < "$1"
 }
 
 # Each line is an option followed by its argument, e.g. "-v /src:/dst".
 # The "-v" is optional for mount lines. The argument is everything after
 # the first word, so it may contain spaces.
 
-if [ -r "$HOME/.claudebox/mounts-$STARTCMD" ]; then
-    build_mounts < "$HOME/.claudebox/mounts-$STARTCMD"
+if [ -r "$HOME/.claudebox/mounts-$CONFIG_TAG" ]; then
+    build_mounts "$HOME/.claudebox/mounts-$CONFIG_TAG"
 fi
 
 if [ -r "$HOME/.claudebox/mounts" ]; then
-    build_mounts < "$HOME/.claudebox/mounts"
+    build_mounts "$HOME/.claudebox/mounts"
 fi
 
 echo "Extra mounts:"
@@ -99,41 +119,172 @@ for ((i=0; i<${#EXTRA_MOUNTS[@]}; i+=2)); do
     echo "  ${EXTRA_MOUNTS[i]} ${EXTRA_MOUNTS[i+1]}"
 done
 
-ENV_FILE=()
+ENV_FILES=()
 
-if [ -r "$HOME/.claudebox/environment-$STARTCMD" ]; then
-    ENV_FILE+=(--env-file "$HOME/.claudebox/environment-$STARTCMD")
+if [ -r "$HOME/.claudebox/environment-$CONFIG_TAG" ]; then
+    ENV_FILES+=("$HOME/.claudebox/environment-$CONFIG_TAG")
 fi
 
 if [ -r "$HOME/.claudebox/environment" ]; then
-    ENV_FILE+=(--env-file "$HOME/.claudebox/environment")
+    ENV_FILES+=("$HOME/.claudebox/environment")
 fi
 
 echo "Environment files:"
-for env_file in "${ENV_FILE[@]}"; do
+for env_file in "${ENV_FILES[@]}"; do
     echo "  $env_file"
 done
 
-case "$STARTCMD" in
-    bash) VARIANT=base ;;   # --bash/--shell run the bare toolbox image
-    *) VARIANT="$STARTCMD" ;;
-esac
+# Environment variables never appear on the command line, whatever the
+# runtime: the files are read here, the values are pulled into this
+# script's environment, and each name is handed to the container exactly
+# like a secret-env name -- a bare -e NAME for docker and container
+# (inherited from the client's environment), --secret-env NAME=NAME for
+# smolvm (resolved at machine launch). Since exporting here is what
+# carries the values, names the script itself uses are refused.
+
+# Variables this script (or the shell running it) still needs after the
+# environment files are read; an environment file may not set them.
+RESERVED_VARS="SELF WORKDIR WORKDIR_GIVEN STARTCMD AGENT SHELL_REQUESTED REGISTRY CONFIG_TAG VARIANT IMAGE CONTAINERCMD EXTRA_MOUNTS ENV_FILES ENV_VARS SECRET_ENV PASS_ENV RUN_ARGS PATH IFS HOME name value line opt arg cmd i env_file"
+
+ENV_VARS=()
+
+build_environment () {
+    local line name value
+    while read -r line || [ -n "$line" ]; do
+        case "$line" in
+            ''|'#'*) continue ;;
+            *=*) ;;
+            *) echo "$SELF: $1: malformed line: $line" >&2; continue ;;
+        esac
+        name="${line%%=*}"
+        value="${line#*=}"
+        if ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "$SELF: $1: malformed line: $line" >&2
+            continue
+        fi
+        case " $RESERVED_VARS " in
+            *" $name "*)
+                echo "$SELF: $1: $name is used by $SELF itself; skipping" >&2
+                continue
+                ;;
+        esac
+        export "$name=$value"
+        case " ${ENV_VARS[*]} " in
+            *" $name "*) ;;
+            *) ENV_VARS+=("$name") ;;
+        esac
+    done < "$1"
+}
+
+for env_file in "${ENV_FILES[@]}"; do
+    build_environment "$env_file"
+done
+
+# Secret environment: names of host variables to hand into the box
+# without writing their values into a file. smolvm resolves each name
+# from the host environment at machine launch (--secret-env NAME=NAME);
+# docker and container both also accept a bare -e NAME, which inherits
+# from the client's environment. Either way the value never appears on
+# the command line. A name that isn't set is skipped with a warning:
+# smolvm refuses to start a machine over an unset one.
+
+SECRET_ENV=()
+
+build_secret_env () {
+    while read -r name || [ -n "$name" ]; do
+        case "$name" in
+            ''|'#'*) continue ;;
+        esac
+        if ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "$SELF: $1: not a variable name: $name" >&2
+            continue
+        fi
+        if [ -z "${!name+set}" ]; then
+            echo "$SELF: $1: $name is not set; skipping" >&2
+            continue
+        fi
+        case " ${SECRET_ENV[*]} " in
+            *" $name "*) ;;  # already listed
+            *) SECRET_ENV+=("$name") ;;
+        esac
+    done < "$1"
+}
+
+if [ -r "$HOME/.claudebox/secret-env-$CONFIG_TAG" ]; then
+    build_secret_env "$HOME/.claudebox/secret-env-$CONFIG_TAG"
+fi
+
+if [ -r "$HOME/.claudebox/secret-env" ]; then
+    build_secret_env "$HOME/.claudebox/secret-env"
+fi
+
+echo "Secret environment:"
+for name in "${SECRET_ENV[@]}"; do
+    echo "  $name"
+done
+
+# Everything crosses by name, so no value is ever on the command line.
+# STARTCMD joins here (the environment files may not set it), and TZ only
+# when a zone is known.
+export STARTCMD
+PASS_ENV=(STARTCMD)
+[ -n "${TZ:-}" ] && PASS_ENV+=(TZ)
+for name in "${ENV_VARS[@]}" "${SECRET_ENV[@]}"; do
+    case " ${PASS_ENV[*]} " in
+        *" $name "*) ;;
+        *) PASS_ENV+=("$name") ;;
+    esac
+done
+
 IMAGE="${CLAUDEBOX_IMAGE:-$REGISTRY/$VARIANT}"
 
+# Runtime: prefer smolvm (a real VM, the strongest sandbox), then Apple's
+# container, then docker. CONTAINERCMD overrides, and may be a path or a
+# multi-word command (the expansions below are unquoted).
 if [ -z "$CONTAINERCMD" ]; then
-    if command -v container >/dev/null 2>&1; then
-	    CONTAINERCMD=container
-    else
-	    CONTAINERCMD=docker
+    for cmd in smolvm container docker; do
+        if command -v "$cmd" >/dev/null 2>&1; then
+            CONTAINERCMD="$cmd"
+            break
+        fi
+    done
+    if [ -z "$CONTAINERCMD" ]; then
+        echo "$SELF: no smolvm, container, or docker found on \$PATH" >&2
+        exit 1
     fi
 fi
 
-set -x
-$CONTAINERCMD run -it --rm \
-    -v "$WORKDIR:/work" \
-    -v $HOME/.claudebox/scripts:/home/code/.claudebox/scripts \
-    "${EXTRA_MOUNTS[@]}" \
-    -e STARTCMD=$STARTCMD \
-    "${ENV_FILE[@]}" \
-    $TZ_ENV \
-    $IMAGE
+# Everything but the runtime-specific flags.
+RUN_ARGS=(
+    -it
+    -v "$WORKDIR:/work"
+    -v "$HOME/.claudebox/scripts:/home/code/.claudebox/scripts"
+    "${EXTRA_MOUNTS[@]}"
+)
+
+case "${CONTAINERCMD%% *}" in
+    smolvm|*/smolvm)
+        # smolvm machine run boots a one-off VM (removed on exit, so no
+        # --rm) and needs --net for network access. Every variable
+        # crosses by name, --secret-env NAME=NAME, resolved from this
+        # script's environment at machine launch. The image is
+        # CLAUDEBOX_IMAGE or the usual registry default; smolvm's --image
+        # also accepts a local archive or unpacked rootfs.
+        RUN_ARGS+=(--net --net-backend virtio-net)
+        for name in "${PASS_ENV[@]}"; do
+            RUN_ARGS+=(--secret-env "$name=$name")
+        done
+        RUN_ARGS+=(--image "$IMAGE")
+        set -x
+        $CONTAINERCMD machine run "${RUN_ARGS[@]}"
+        ;;
+    *)
+        RUN_ARGS+=(--rm)
+        for name in "${PASS_ENV[@]}"; do
+            RUN_ARGS+=(-e "$name")
+        done
+        RUN_ARGS+=("$IMAGE")
+        set -x
+        $CONTAINERCMD run "${RUN_ARGS[@]}"
+        ;;
+esac
