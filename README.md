@@ -11,21 +11,29 @@ a container as a sandbox". These both come with logistical issues, but
 those issues tend to be tedious rather than hard: you have to set up the
 machine or the image, copy in tools, get your source code mounted, etc.
 
-This turns out to be exactly the thing that a dev container already does,
-though. And the Linkerd project has a fine dev container...
-
 ## `claudebox`
 
-So. `claudebox` is how I've been running Claude Code on my Mac recently.
+So. `claudebox` is how I've been running coding agents on my Mac recently:
 
-- The `claudebox` Docker image starts with the Linkerd dev image (which
-  includes a decent set of tools) and adds the `claude` CLI and some
-  scripts that I also find handy.
+- The base `claudebox` Docker image is built from a debian-slim base with
+  a curated toolbox -- basically toolchains for Rust and Go (including
+  `gcc`), plus Python, `kubectl`, `helm`, `git`, etc., plus notification
+  scripts I use (`success`, `failure`, and `question`) which can play a
+  sound or send a message using [Pushover](https://https://pushover.net/).
 
-- The `claudebox` script fires up the `claudebox` image in a container
-  with your source code mounted (and various bits of environment set up),
-  then runs `claude` for you in _fully permissive_ mode, so it can run
-  _anything_ without asking if it's OK. This is the point.
+- There's a separate image for each coding agent which adds just that
+  agent over the base image. The currently supported agents are:
+
+  - `claude`
+  - `copilot`
+  - `opencode`
+  - `pi`
+
+- The `claudebox` script fires up the matching image in a container with
+  your source code mounted (and various bits of environment set up), then
+  runs the coding agent you ask for. Where possible, the agent is forced
+  to _fully permissive_ mode: the point of `claudebox` is that the
+  container provides the safety you want.
 
 Inside the `claudebox` container, `$HOME` is `/home/code`, and your
 source directory appears as `/work`.
@@ -33,15 +41,23 @@ source directory appears as `/work`.
 ## Installation
 
 Copy this repo's `claudebox` script to somewhere on your `$PATH` and make
-sure it's executable.
+sure it's executable. (You'll also need `docker` or `container` on the
+host; the script uses whichever it finds.)
 
 ## Usage
 
 Run `claudebox --help` to see the usage statement, but:
 
 - `claudebox` starts running Claude Code for your current directory
-- `claudebox /path/to/other/dir` starts running Claude Code for `/path/to/other/dir` (just like you'd `cd`'d there first)
-- `claudebox --shell` drops you into a shell rather than into Claude Code.
+- `claudebox /path/to/other/dir` starts running Claude Code for
+  `/path/to/other/dir` (as if you'd `cd`'d there first)
+- `claudebox --copilot`, `--opencode`, or `--pi` runs one of the other
+  agents instead (each from its own image variant)
+- `claudebox --shell` (or `--bash`) drops you into a shell rather than
+  into Claude Code.
+- Set `CLAUDEBOX_REGISTRY` or `CLAUDEBOX_IMAGE` to run a different set of
+  images (e.g. to use locally-built images, you can set
+  `CLAUDEBOX_REGISTRY=claudebox`).
 
 ## Other Setup
 
@@ -61,18 +77,24 @@ MY_REAL_NAME=Flynn
 Each of these will be added to the environment of the running
 `claudebox`, so they'll be available to anything in the container.
 
+If present, `$HOME/.claudebox/environment-<agent>` will be read as well
+(e.g. `$HOME/.claudebox/environment-opencode` if you're using OpenCode).
+
 ### Additional Mountpoints
 
 `$HOME/.claudebox/mounts`, if present, must have lines that look like
 Docker volume mounts:
 
-```
+```text
 -v /tmp/my-yaml-files:/home/code/yaml
 -v /Users/flynn/auth-tokens:/home/code/.auth-tokens
 ```
 
-These will be passed through when starting the `claudebox` container.
-Note that, at present, shell-variable interpolation is _not_ supported.
+These will be passed through when starting the `claudebox` container
+(the leading `-v` is optional). As with environment files, an
+agent-specific `$HOME/.claudebox/mounts-<agent>` file is read when that
+agent is running. Note that, at present, shell-variable interpolation is
+_not_ supported.
 
 ### Additional Scripts
 

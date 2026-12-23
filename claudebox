@@ -1,9 +1,15 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
+SELF=$(basename "$0")
 WORKDIR="$(pwd)"
 STARTCMD="claude"
 TZ_ENV=""
 WORKDIR_GIVEN=0
+
+# One image per agent, plus a bare toolbox image for shells. The registry
+# can be overridden (e.g. CLAUDEBOX_REGISTRY=claudebox for local snapshot
+# builds), or the whole image with CLAUDEBOX_IMAGE.
+REGISTRY="${CLAUDEBOX_REGISTRY:-ghcr.io/kflynn/claudebox}"
 
 # Honor TZ if the host sets it; otherwise derive the local zone from
 # /etc/localtime, which symlinks into a zoneinfo tree (macOS and most Linux).
@@ -23,15 +29,35 @@ while [ $# -gt 0 ]; do
         --bash|--shell)
             STARTCMD="bash"
             ;;
-        -*)
-            echo "claudebox: unrecognized option: $1" >&2
+        --claude)
+            STARTCMD="claude"
+            ;;
+        --opencode)
+            STARTCMD="opencode"
+            ;;
+        --copilot)
+            STARTCMD="copilot"
+            ;;
+        --pi)
+            STARTCMD="pi"
+            ;;
+        --help|-h)
+            echo "Usage: $SELF [ENTRYPOINT] [WORKDIR]"
             echo ""
-            echo "Usage: claudebox [--bash|--shell] [WORKDIR]" >&2
+            echo "Available ENTRYPOINT options:"
+            echo "  --claude, --opencode, --copilot, --pi: run a coding agent"
+            echo "  --bash, --shell: start an interactive shell"
+            exit 0
+            ;;
+        -*)
+            echo "$SELF: unrecognized option: $1" >&2
+            echo ""
+            echo "Use $SELF --help for help" >&2
             exit 1
             ;;
         *)
             if [ "$WORKDIR_GIVEN" -eq 1 ]; then
-                echo "claudebox: unexpected argument: $1" >&2
+                echo "$SELF: unexpected argument: $1" >&2
                 exit 1
             fi
             WORKDIR="$1"
@@ -41,23 +67,73 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-EXTRA_MOUNTS=
+EXTRA_MOUNTS=()
 
-if [ -r $HOME/.claudebox/mounts ]; then
-    EXTRA_MOUNTS="$(cat $HOME/.claudebox/mounts)"
+build_mounts () {
+    while read -r opt arg || [ -n "$opt" ]; do
+        case "$opt" in
+            ''|'#'*) continue ;;
+        esac
+        if [ -n "$arg" ]; then
+            EXTRA_MOUNTS+=("$opt" "$arg")
+        else
+            EXTRA_MOUNTS+=("-v" "$opt")
+        fi
+    done < "$HOME/.claudebox/mounts"
+}
+
+# Each line is an option followed by its argument, e.g. "-v /src:/dst".
+# The "-v" is optional for mount lines. The argument is everything after
+# the first word, so it may contain spaces.
+
+if [ -r "$HOME/.claudebox/mounts-$STARTCMD" ]; then
+    build_mounts < "$HOME/.claudebox/mounts-$STARTCMD"
 fi
 
-ENV_FILE="$HOME/.claudebox/environment"
-
-if [ -r "$ENV_FILE" ]; then
-    ENV_FILE_OPT="--env-file $ENV_FILE"
+if [ -r "$HOME/.claudebox/mounts" ]; then
+    build_mounts < "$HOME/.claudebox/mounts"
 fi
 
-docker run -it --rm \
+echo "Extra mounts:"
+for ((i=0; i<${#EXTRA_MOUNTS[@]}; i+=2)); do
+    echo "  ${EXTRA_MOUNTS[i]} ${EXTRA_MOUNTS[i+1]}"
+done
+
+ENV_FILE=()
+
+if [ -r "$HOME/.claudebox/environment-$STARTCMD" ]; then
+    ENV_FILE+=(--env-file "$HOME/.claudebox/environment-$STARTCMD")
+fi
+
+if [ -r "$HOME/.claudebox/environment" ]; then
+    ENV_FILE+=(--env-file "$HOME/.claudebox/environment")
+fi
+
+echo "Environment files:"
+for env_file in "${ENV_FILE[@]}"; do
+    echo "  $env_file"
+done
+
+case "$STARTCMD" in
+    bash) VARIANT=base ;;   # --bash/--shell run the bare toolbox image
+    *) VARIANT="$STARTCMD" ;;
+esac
+IMAGE="${CLAUDEBOX_IMAGE:-$REGISTRY/$VARIANT}"
+
+if [ -z "$CONTAINERCMD" ]; then
+    if command -v container >/dev/null 2>&1; then
+	    CONTAINERCMD=container
+    else
+	    CONTAINERCMD=docker
+    fi
+fi
+
+set -x
+$CONTAINERCMD run -it --rm \
     -v "$WORKDIR:/work" \
     -v $HOME/.claudebox/scripts:/home/code/.claudebox/scripts \
-    $EXTRA_MOUNTS \
+    "${EXTRA_MOUNTS[@]}" \
     -e STARTCMD=$STARTCMD \
-    $ENV_FILE_OPT \
+    "${ENV_FILE[@]}" \
     $TZ_ENV \
-    ghcr.io/kflynn/claudebox:latest
+    $IMAGE

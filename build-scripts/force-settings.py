@@ -1,12 +1,19 @@
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
-def config_path(which):
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+def config_path(which, env_override=None):
+    config_dir = Path.home()
 
-    path_root = Path(config_dir).expanduser() if config_dir else Path.home()
+    if env_override is not None:
+        override_dir = os.environ.get(env_override)
+
+        if override_dir:
+            config_dir = override_dir
+
+    path_root = Path(config_dir).expanduser()
 
     print(f"config_path {which} -> {path_root / which}")
 
@@ -14,8 +21,8 @@ def config_path(which):
 
 
 class Config:
-    def __init__(self, which):
-        self.path = config_path(which)
+    def __init__(self, which, env_override=None):
+        self.path = config_path(which, env_override)
 
         self.config = (
             json.loads(self.path.read_text())
@@ -32,22 +39,59 @@ class Config:
         self.path.write_text(json.dumps(self.config, indent=2) + "\n")
 
 
-ClaudeConfig = Config(".claude.json")
-
 project = "/work"
-ClaudeConfig.config["hasCompletedOnboarding"] = True
-ClaudeConfig.config["hasSeenAutoDefaultNudge"] = True
-ClaudeConfig.config.setdefault("theme", "auto")
-ClaudeConfig.config.setdefault("projects", {}).setdefault(project, {})[
-    "hasTrustDialogAccepted"
-] = True
 
-ClaudeSettings = Config(".claude/settings.json")
 
-ClaudeSettings.config["skipDangerousModePermissionPrompt"] = True
+def force_claude():
+    ClaudeConfig = Config(".claude.json", env_override="CLAUDE_CONFIG_DIR")
 
-permissions = ClaudeSettings.config.setdefault("permissions", {})
-permissions["defaultMode"] = "bypassPermissions"
+    ClaudeConfig.config["hasCompletedOnboarding"] = True
+    ClaudeConfig.config["hasSeenAutoDefaultNudge"] = True
+    ClaudeConfig.config.setdefault("theme", "auto")
+    ClaudeConfig.config.setdefault("projects", {}).setdefault(project, {})[
+        "hasTrustDialogAccepted"
+    ] = True
 
-ClaudeSettings.save()
-ClaudeConfig.save()
+    ClaudeSettings = Config(".claude/settings.json", env_override="CLAUDE_CONFIG_DIR")
+
+    ClaudeSettings.config["skipDangerousModePermissionPrompt"] = True
+
+    permissions = ClaudeSettings.config.setdefault("permissions", {})
+    permissions["defaultMode"] = "bypassPermissions"
+
+    ClaudeSettings.save()
+    ClaudeConfig.save()
+
+
+def force_copilot():
+    CopilotConfig = Config(".copilot/config.json")
+
+    trusted_folders = CopilotConfig.config.setdefault("trustedFolders", [])
+
+    if project not in trusted_folders:
+        trusted_folders.append(project)
+
+    CopilotSettings = Config(".copilot/settings.json")
+
+    CopilotSettings.config["defaultPermissionMode"] = "allow-all"
+
+    CopilotSettings.save()
+    CopilotConfig.save()
+
+
+# Which agent's settings to force: "claude", "copilot", or "all". Per-agent
+# image variants pass their own agent so an image only carries (and trusts)
+# the agent it actually contains.
+which = sys.argv[1] if len(sys.argv) > 1 else "all"
+
+if which not in ("claude", "copilot", "all"):
+    sys.exit(
+        f"force-settings.py: unknown agent {which!r} "
+        "(expected claude, copilot, or all)"
+    )
+
+if which in ("claude", "all"):
+    force_claude()
+
+if which in ("copilot", "all"):
+    force_copilot()
